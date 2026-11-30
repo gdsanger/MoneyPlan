@@ -53,7 +53,7 @@
         <h3 class="mb-1">{{ remaining_hours }} h</h3>
         <small class="text-muted">Kontingent: {{ limit_hours }} h bei {{ settings.hourly_rate }} €/h</small>
     </div></div></div>
-    <div class="col-md-4"><div class="card {% if over_hours > 0 %}border-warning{% endif %}"><div class="card-body">
+    <div class="col-md-4 no-print"><div class="card {% if over_hours > 0 %}border-warning{% endif %}"><div class="card-body">
         <h6 class="text-muted">Über Pauschale (Rechnung Gewerbe)</h6>
         <h3 class="mb-1 {% if over_hours > 0 %}text-warning{% endif %}">{{ over_hours }} h</h3>
         <small class="text-muted">{{ over_amount }} € zu fakturieren</small>

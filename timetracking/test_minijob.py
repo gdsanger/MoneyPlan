@@ -76,3 +76,12 @@ class MinijobPrintNameTests(TestCase):
         self.assertContains(r, '.mobile-quick-actions')  # ... per Print-CSS
         r = self.client.get(reverse('timetracking:minijob_export'), {'month': '2026-11'})
         self.assertContains(r, 'Max Mustermann')
+
+
+class MinijobPrintHidesInvoiceTests(TestCase):
+    def test_overage_card_not_printed(self):
+        User.objects.create_user('u', password='p')
+        self.client.login(username='u', password='p')
+        r = self.client.get(reverse('timetracking:minijob'), {'month': '2026-11'})
+        self.assertContains(r, '<div class="col-md-4 no-print"><div class="card')
+        self.assertContains(r, 'Rechnung Gewerbe')  # am Bildschirm weiterhin sichtbar
