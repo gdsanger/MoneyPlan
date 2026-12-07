@@ -61,6 +61,13 @@ python manage.py runserver
 
 The application will be available at `http://127.0.0.1:8000/`
 
+`runserver` (WSGI) does not serve the MCP endpoint (`/mcp`). To test MCP locally,
+start the shared ASGI app instead (web app + MCP in one process):
+```bash
+uvicorn config.asgi:application --reload --port 8000
+```
+(set `MCP_ACCESS_TOKEN` and, without TLS, `MCP_REQUIRE_HTTPS=False`; see `mcp_server/README.md`)
+
 ### Cron Setup for Alerts
 
 To enable automated alert checks, add the following cron job (runs daily at 8:00 AM):
@@ -80,6 +87,13 @@ For production deployment, set the following environment variables:
 
 - `SECRET_KEY`: Django secret key (required for production)
 - `DEBUG`: Set to `False` for production (default: `True`)
+
+Production runs Gunicorn with Uvicorn workers on the ASGI app, which serves the
+web app and the MCP endpoint (`https://mp.angerlabs.de/mcp`) from one process:
+```bash
+gunicorn config.asgi:application -k uvicorn_worker.UvicornWorker
+```
+Also set `MCP_ACCESS_TOKEN` to enable MCP.
 
 Example:
 ```bash

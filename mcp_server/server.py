@@ -9,11 +9,33 @@ validation live in `logic.py` so they can be unit-tested without MCP/async
 plumbing.
 """
 from asgiref.sync import sync_to_async
-from mcp.server.fastmcp import FastMCP
+from django.conf import settings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
 from . import logic
+
+
+def _real_hosts():
+    return [h for h in settings.ALLOWED_HOSTS if h and h != '*' and not h.startswith('.')]
+
+
+def _allowed_hosts():
+    """Hosts aus settings.ALLOWED_HOSTS, ohne und mit beliebigem Port."""
+    hosts = []
+    for host in _real_hosts():
+        hosts += [host, f"{host}:*"]
+    return hosts
+
+
+def _allowed_origins():
+    """Origins (https, bei lokalen Hosts auch http) abgeleitet aus ALLOWED_HOSTS."""
+    origins = []
+    for host in _real_hosts():
+        origins += [f"https://{host}", f"https://{host}:*"]
+        if host in ('localhost', '127.0.0.1'):
+            origins += [f"http://{host}", f"http://{host}:*"]
+    return origins
 
 mcp = FastMCP(
     name="MoneyPlan",
@@ -31,15 +53,12 @@ mcp = FastMCP(
     ),
     transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
-        allowed_hosts=[
-            "mpmcp.angerlabs.de",      # der Weg über NPM (produktiv)
-            "127.0.0.1:8888",
-            "localhost:8888",
-            "178.105.124.17:8888",     # nur für deinen direkten IP-Test
-        ],
-        allowed_origins=["https://mpmcp.angerlabs.de"],
+        allowed_hosts=_allowed_hosts(),
+        allowed_origins=_allowed_origins(),
     ),
     stateless_http=True,
+    json_response=True,
+    streamable_http_path="/mcp",
 )
 
 @mcp.tool()
@@ -170,7 +189,7 @@ async def add_booking_attachment(
     HTTP-Upload verwenden (multipart, Bytes gehen direkt an den Server, nicht
     durch den Agenten-Kontext):
     curl -H "Authorization: Bearer <token>" -F "file=@beleg.pdf" \\
-        https://mpmcp.angerlabs.de/api/bookings/<booking_id>/attachment/
+        https://mp.angerlabs.de/api/bookings/<booking_id>/attachment/
 
     booking_id: ID einer bestehenden Buchung.
     filename: Dateiname inkl. Endung (z.B. 'rechnung_2026-08.pdf').
