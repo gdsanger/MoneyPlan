@@ -31,7 +31,7 @@ def upload_booking_attachment(request, booking_id):
     MCP-Server (settings.MCP_ACCESS_TOKEN).
 
     curl -F "file=@rechnung.pdf" -H "Authorization: Bearer <token>" \\
-        https://mpmcp.angerlabs.de/api/bookings/<booking_id>/attachment/
+        https://mp.angerlabs.de/api/bookings/<booking_id>/attachment/
     """
     if not token_is_valid(extract_token_from_django_request(request)):
         return JsonResponse({'error': 'Invalid or missing token'}, status=401)

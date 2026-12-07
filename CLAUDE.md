@@ -19,7 +19,7 @@ Push the branch and open a PR against `main` on `gdsanger/MoneyPlan` when done.
 - **Forms:** django-crispy-forms + crispy-bootstrap5
 - **AI:** OpenAI + Anthropic (switchable providers in `ai/providers/`)
 - **PDF:** WeasyPrint, pdf2image, pypdf, img2pdf
-- **Deployment:** Gunicorn + WhiteNoise, hosted at `mp.angerlabs.de`
+- **Deployment:** Gunicorn (Uvicorn-Worker, ASGI) + WhiteNoise, hosted at `mp.angerlabs.de`
 
 ## Django Apps
 
@@ -78,4 +78,10 @@ Einstellungen über das UI unter `/ai/settings/`.
 ## Deployment
 
 Produktivserver: `mp.angerlabs.de`
+Start: `gunicorn config.asgi:application -k uvicorn_worker.UvicornWorker`
+(`config/asgi.py` routet `/mcp` an den MCP-Server, alles andere an Django —
+kein separater MCP-Prozess/Port). `config/wsgi.py` wird produktiv nicht mehr verwendet.
+Lokal liefert `runserver` (WSGI) `/mcp` nicht aus; zum Testen von MCP:
+`uvicorn config.asgi:application --reload --port 8000`.
+Der Reverse-Proxy soll für `/mcp` keine Query-Strings loggen (Token kann in `?token=` stehen).
 Deploy-Skripte und Patches: `deploy/`

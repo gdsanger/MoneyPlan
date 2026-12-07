@@ -30,14 +30,11 @@ SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-dev-key-change-this-i
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get('DEBUG', 'True') == 'True'
 
-ALLOWED_HOSTS = ['mp.angerlabs.de', 'localhost', '127.0.0.1', 'mpmcp.angerlabs.de','127.0.0.1:8888','178.105.124.17:8888']
+ALLOWED_HOSTS = ['mp.angerlabs.de', 'localhost', '127.0.0.1']
 # Wichtig: ab Django 4.x MIT Schema!
 CSRF_TRUSTED_ORIGINS = [
     "https://mp.angerlabs.de",
-    "https://mpmcp.angerlabs.de:8443",
     "http://localhost",
-    "http://127.0.0.1:8888",
-    "http://178.105.124.17:8888",
     # optional Wildcard, falls mehrere Subdomains:
     # "https://*.angermeier.net",
 ]
@@ -202,8 +199,6 @@ FORECAST_MONTHS = 12
 # Accepted via query string (?token=...) or "Authorization: Bearer ..." header.
 # Generate with: python -c "import secrets; print(secrets.token_urlsafe(32))"
 MCP_ACCESS_TOKEN = os.environ.get('MCP_ACCESS_TOKEN', '')
-MCP_SERVER_HOST = os.environ.get('MCP_SERVER_HOST', '127.0.0.1')
-MCP_SERVER_PORT = int(os.environ.get('MCP_SERVER_PORT', '8800'))
 # Reject requests that don't arrive over HTTPS (checked via X-Forwarded-Proto,
 # set by the reverse proxy). Disabled automatically in DEBUG for local testing.
 MCP_REQUIRE_HTTPS = os.environ.get('MCP_REQUIRE_HTTPS', str(not DEBUG)) == 'True'

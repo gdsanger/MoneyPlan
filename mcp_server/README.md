@@ -7,8 +7,9 @@ KI-Agenten (Claude, OpenAI, ...) direkt damit arbeiten können.
 - **Transport:** Streamable HTTP (`/mcp`), kein stdio, kein SSH.
 - **Auth:** statischer Token, per `?token=...` (Query-String) **oder**
   `Authorization: Bearer ...`-Header.
-- **Prozess:** läuft dauerhaft als eigener Prozess neben Gunicorn/Django, da
-  Streamable HTTP/SSE einen durchgehenden ASGI-Event-Loop braucht.
+- **Prozess:** kein eigener Dienst — `config/asgi.py` routet `/mcp` und
+  `/mcp/...` an den MCP-Server und alles andere an Django; beides läuft im
+  selben Gunicorn-Prozess mit Uvicorn-Workern. Stateless HTTP mit JSON-Antworten.
 
 ## Tools
 
@@ -23,6 +24,11 @@ KI-Agenten (Claude, OpenAI, ...) direkt damit arbeiten können.
 | `set_booking_tags` / `set_time_entry_tags` | Tag-Zuordnung einer Buchung/eines Zeiteintrags nachträglich ersetzen |
 | `list_time_entries` / `create_time_entry` / `update_time_entry` | Zeiterfassung lesen/anlegen/ändern, `create_time_entry` optional mit `tags`, `list_time_entries` filterbar nach `tag`/`tag_kind` |
 | `list_recurring_series` / `create_recurring_series` | Serienbuchungen lesen/neu anlegen |
+| `extend_recurring_series` | Bestehende Serie bis zu einem Enddatum verlängern |
+| `add_booking_attachment` | Beleg (Base64, nur kleine Dateien) an eine Buchung anhängen |
+| `list_booking_attachments` | Anhänge einer Buchung auflisten |
+| `delete_booking_attachment` | Anhang löschen |
+| `list_series_attachments` | Anhänge einer Serie auflisten |
 
 Kategorien und Kunden werden einheitlich per eindeutigem **Namen**
 referenziert (nicht per ID) — beide Felder sind in der Datenbank `unique`.
@@ -45,27 +51,32 @@ gepflegt; die MCP-Tools ordnen nur bestehende Tags zu.
    ```
 
    Weitere Umgebungsvariablen (optional, siehe `config/settings.py`):
-   - `MCP_SERVER_HOST` (Default `127.0.0.1`)
-   - `MCP_SERVER_PORT` (Default `8800`)
    - `MCP_REQUIRE_HTTPS` (Default: `True` außer bei `DEBUG=True`)
 
-2. **Server starten:**
+   Der DNS-Rebinding-Schutz akzeptiert nur Hosts aus `settings.ALLOWED_HOSTS`
+   (mit und ohne Port).
+
+2. **Starten (Produktion):** ein Prozess für Web-Oberfläche und MCP:
 
    ```bash
    source venv/bin/activate
-   python manage.py mcp_serve
+   gunicorn config.asgi:application -k uvicorn_worker.UvicornWorker
    ```
 
-   Für die lokale Entwicklung ohne TLS-Reverse-Proxy zusätzlich
-   `MCP_REQUIRE_HTTPS=False` setzen.
+   **Lokale Entwicklung:** `python manage.py runserver` (WSGI) liefert `/mcp`
+   nicht aus. Stattdessen:
 
-3. **nginx** vor den Server schalten (TLS-Terminierung, Query-String nicht
-   loggen, `Cache-Control: no-store`) — siehe
-   [`deploy/nginx-mcp.conf.example`](../deploy/nginx-mcp.conf.example).
+   ```bash
+   MCP_REQUIRE_HTTPS=False uvicorn config.asgi:application --reload --port 8000
+   ```
+
+3. **Reverse-Proxy:** `/mcp` wird wie jede andere URL an Gunicorn weitergereicht.
+   Da der Token noch im Query-String stehen kann, darf der Proxy für `/mcp`
+   keine Query-Strings loggen.
 
 4. **Als Custom Connector in Claude Desktop registrieren:**
    - Einstellungen → Connectors → "Add custom connector"
-   - URL: `https://mp.angerlabs.de/mcp/?token=<dein-token>`
+   - URL: `https://mp.angerlabs.de/mcp?token=<dein-token>`
 
    Für Clients, die einen `Authorization`-Header setzen können (Claude Code,
    `mcp-remote`-Bridge, eigene Skripte), kann der Token stattdessen als

@@ -1064,3 +1064,79 @@ class TokenAuthMiddlewareHttpsTestCase(SimpleTestCase):
             "/ping?token=secret-token", headers={"X-Forwarded-Proto": "https"},
         )
         self.assertEqual(response.status_code, 200)
+
+
+MCP_HEADERS = {
+    "Authorization": "Bearer secret-token",
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+}
+INIT_REQUEST = {
+    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-03-26", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0"},
+    },
+}
+
+
+@override_settings(MCP_ACCESS_TOKEN="secret-token", MCP_REQUIRE_HTTPS=False)
+class SharedAsgiAppTestCase(SimpleTestCase):
+    """config.asgi.application: /mcp -> MCP app, everything else -> Django."""
+
+    def _client(self, **kwargs):
+        from config.asgi import ProtocolRouter, django_asgi_app
+        from mcp_server.app import build_mcp_asgi_app
+
+        # FastMCP's session manager can only run() once per instance, so give
+        # every test client its own.
+        mcp._session_manager = None
+        application = ProtocolRouter(django_asgi_app, build_mcp_asgi_app())
+        return TestClient(application, base_url="http://localhost", **kwargs)
+
+    def test_django_path_routed_to_django(self):
+        with self._client() as client:
+            self.assertEqual(client.get("/accounts/login/").status_code, 200)
+
+    def test_mcp_without_token_is_401(self):
+        with self._client() as client:
+            for path in ("/mcp", "/mcp/"):
+                response = client.post(path, json=INIT_REQUEST, follow_redirects=False)
+                self.assertEqual(response.status_code, 401)
+
+    def test_initialize_and_tools_list_without_redirect(self):
+        with self._client() as client:
+            for path in ("/mcp", "/mcp/"):
+                response = client.post(
+                    path, json=INIT_REQUEST, headers=MCP_HEADERS, follow_redirects=False,
+                )
+                self.assertEqual(response.status_code, 200, path)
+                self.assertEqual(response.json()["result"]["serverInfo"]["name"], "MoneyPlan")
+
+                response = client.post(
+                    path, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    headers=MCP_HEADERS, follow_redirects=False,
+                )
+                self.assertEqual(response.status_code, 200, path)
+                names = {t["name"] for t in response.json()["result"]["tools"]}
+                self.assertIn("create_booking", names)
+
+    def test_unknown_host_rejected_by_dns_rebinding_protection(self):
+        with self._client() as client:
+            response = client.post(
+                "/mcp", json=INIT_REQUEST, headers={**MCP_HEADERS, "Host": "evil.example.com"},
+            )
+            self.assertEqual(response.status_code, 421)
+
+    def test_production_host_accepted(self):
+        with self._client() as client:
+            response = client.post(
+                "/mcp", json=INIT_REQUEST, headers={**MCP_HEADERS, "Host": "mp.angerlabs.de"},
+            )
+            self.assertEqual(response.status_code, 200)
+
+    @override_settings(MCP_REQUIRE_HTTPS=True)
+    def test_plain_http_is_403_when_https_required(self):
+        with self._client() as client:
+            response = client.post("/mcp", json=INIT_REQUEST, headers=MCP_HEADERS)
+            self.assertEqual(response.status_code, 403)
