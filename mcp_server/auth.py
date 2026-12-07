@@ -1,37 +1,32 @@
 """
-ASGI middleware guarding the MCP Streamable HTTP endpoint with a static
-access token (see settings.MCP_ACCESS_TOKEN).
+ASGI middleware guarding the MCP Streamable HTTP endpoint with OAuth 2.1
+access tokens issued by MoneyPlan itself (django-oauth-toolkit, see
+config/urls.py and mcp_server/oauth_views.py).
 
-The token is accepted from either:
-- the query string (?token=...) — required by the built-in Claude Desktop
-  remote connector, which has no field for a custom Authorization header;
-- an `Authorization: Bearer ...` header — for clients that support it
-  (Claude Code, the mcp-remote bridge, plain API calls).
+Only `Authorization: Bearer <access_token>` is accepted. Unauthenticated
+requests get a 401 with a `WWW-Authenticate` header pointing at the protected
+resource metadata (RFC 9728) so MCP clients can start the OAuth flow.
 
-Every response gets `Cache-Control: no-store` so the token is never cached
-by an intermediary. Requests that don't arrive over HTTPS (per
-X-Forwarded-Proto, set by the reverse proxy) are rejected unless
+Every response gets `Cache-Control: no-store`. Requests that don't arrive over
+HTTPS (per X-Forwarded-Proto, set by the reverse proxy) are rejected unless
 MCP_REQUIRE_HTTPS is disabled (e.g. for local development).
 """
 import hmac
 import json
-from urllib.parse import parse_qs
+from types import SimpleNamespace
 
+from asgiref.sync import sync_to_async
 from django.conf import settings
+from oauth2_provider.oauth2_validators import OAuth2Validator
+
+MCP_SCOPE = 'mcp'
 
 
 def _extract_token(scope):
     headers = dict(scope.get('headers') or [])
-
     auth_header = headers.get(b'authorization', b'').decode('latin-1')
     if auth_header.lower().startswith('bearer '):
-        return auth_header[len('bearer '):].strip()
-
-    query_string = scope.get('query_string', b'').decode('latin-1')
-    token_values = parse_qs(query_string).get('token')
-    if token_values:
-        return token_values[0]
-
+        return auth_header[len('bearer '):].strip() or None
     return None
 
 
@@ -43,11 +38,23 @@ def _is_https(scope):
     return forwarded_proto == 'https'
 
 
-def token_is_valid(token):
-    """Constant-time check against settings.MCP_ACCESS_TOKEN.
+def access_token_is_valid(token):
+    """True for an existing, unexpired OAuth access token with scope `mcp`
+    that belongs to an active user. Synchronous (touches the database)."""
+    if not token:
+        return False
+    request = SimpleNamespace(user=None, uri='')
+    if not OAuth2Validator().validate_bearer_token(token, [MCP_SCOPE], request):
+        return False
+    user = getattr(request, 'user', None)
+    return bool(user and user.is_active)
 
-    Shared by the MCP ASGI middleware and any WSGI view that wants the same
-    token-auth scheme (e.g. the token-authenticated attachment upload API).
+
+def token_is_valid(token):
+    """Constant-time check against the optional static settings.MCP_ACCESS_TOKEN.
+
+    Only used by the attachment upload API (curl from agent environments);
+    /mcp itself accepts OAuth access tokens only.
     """
     expected = settings.MCP_ACCESS_TOKEN
     if not expected or not token:
@@ -56,31 +63,30 @@ def token_is_valid(token):
 
 
 def extract_token_from_django_request(request):
-    """Same accepted forms as `_extract_token`, for regular (WSGI) Django views.
-
-    Bearer header takes precedence over the `?token=` query parameter.
-    """
+    """Bearer token from the Authorization header of a regular (WSGI) Django view."""
     auth_header = request.META.get('HTTP_AUTHORIZATION', '')
     if auth_header.lower().startswith('bearer '):
-        return auth_header[len('bearer '):].strip()
+        return auth_header[len('bearer '):].strip() or None
+    return None
 
-    return request.GET.get('token')
 
-
-async def _send_json_error(send, status, message):
+async def _send_json_error(send, status, message, www_authenticate=None):
     body = json.dumps({'error': message}).encode('utf-8')
-    await send({
-        'type': 'http.response.start',
-        'status': status,
-        'headers': [
-            (b'content-type', b'application/json'),
-            (b'cache-control', b'no-store'),
-        ],
-    })
+    headers = [
+        (b'content-type', b'application/json'),
+        (b'cache-control', b'no-store'),
+    ]
+    if www_authenticate:
+        headers.append((b'www-authenticate', www_authenticate.encode('latin-1')))
+    await send({'type': 'http.response.start', 'status': status, 'headers': headers})
     await send({'type': 'http.response.body', 'body': body})
 
 
-class TokenAuthMiddleware:
+def _resource_metadata_url():
+    return f'{settings.MCP_OAUTH_ISSUER}/.well-known/oauth-protected-resource/mcp'
+
+
+class OAuthBearerMiddleware:
     def __init__(self, app):
         self.app = app
 
@@ -93,8 +99,16 @@ class TokenAuthMiddleware:
             await _send_json_error(send, 403, 'HTTPS required')
             return
 
-        if not token_is_valid(_extract_token(scope)):
-            await _send_json_error(send, 401, 'Invalid or missing token')
+        challenge = f'Bearer resource_metadata="{_resource_metadata_url()}"'
+        token = _extract_token(scope)
+        if not token:
+            await _send_json_error(send, 401, 'Missing access token', challenge)
+            return
+        if not await sync_to_async(access_token_is_valid)(token):
+            await _send_json_error(
+                send, 401, 'Invalid or expired access token',
+                f'{challenge}, error="invalid_token"',
+            )
             return
 
         async def send_with_no_store(message):

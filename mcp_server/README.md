@@ -5,8 +5,10 @@ Stellt MoneyPlan-Daten (Buchungen, Zeiterfassung, Serienbuchungen) über das
 KI-Agenten (Claude, OpenAI, ...) direkt damit arbeiten können.
 
 - **Transport:** Streamable HTTP (`/mcp`), kein stdio, kein SSH.
-- **Auth:** statischer Token, per `?token=...` (Query-String) **oder**
-  `Authorization: Bearer ...`-Header.
+- **Auth:** OAuth 2.1 nach der MCP-Autorisierungsspezifikation. MoneyPlan ist
+  selbst der Authorization Server (django-oauth-toolkit); angemeldet wird mit dem
+  normalen MoneyPlan-Login. Der MCP-Endpunkt akzeptiert nur
+  `Authorization: Bearer <access_token>` (Scope `mcp`).
 - **Prozess:** kein eigener Dienst — `config/asgi.py` routet `/mcp` und
   `/mcp/...` an den MCP-Server und alles andere an Django; beides läuft im
   selben Gunicorn-Prozess mit Uvicorn-Workern. Stateless HTTP mit JSON-Antworten.
@@ -43,15 +45,18 @@ gepflegt; die MCP-Tools ordnen nur bestehende Tags zu.
 
 ## Einrichtung
 
-1. **Token erzeugen** und in der Umgebung (`.env` bzw. Systemd-Unit) setzen:
+1. **Migrationen** ausführen (legt die OAuth-Tabellen an): `python manage.py migrate`.
 
-   ```bash
-   python -c "import secrets; print(secrets.token_urlsafe(32))"
-   export MCP_ACCESS_TOKEN="<erzeugter-token>"
-   ```
-
-   Weitere Umgebungsvariablen (optional, siehe `config/settings.py`):
+   Optionale Umgebungsvariablen (siehe `config/settings.py`):
+   - `MCP_OAUTH_ISSUER` (Default `https://mp.angerlabs.de`, lokal z. B. `http://localhost:8000`)
+   - `MCP_RESOURCE_URL` (Default `<issuer>/mcp`)
    - `MCP_REQUIRE_HTTPS` (Default: `True` außer bei `DEBUG=True`)
+   - `MCP_ACCESS_TOKEN` — für `/mcp` **nicht** nötig; nur für die Token-API
+     (siehe unten) als statischer Token für curl-Uploads.
+
+   Weitere erlaubte Redirect-URIs für die Client-Registrierung:
+   `MCP_OAUTH_ALLOWED_REDIRECT_URIS` (Default: `https://claude.ai/api/mcp/auth_callback`;
+   Loopback `http://localhost|127.0.0.1[:port]/callback` ist immer erlaubt).
 
    Der DNS-Rebinding-Schutz akzeptiert nur Hosts aus `settings.ALLOWED_HOSTS`
    (mit und ohne Port).
@@ -67,27 +72,53 @@ gepflegt; die MCP-Tools ordnen nur bestehende Tags zu.
    nicht aus. Stattdessen:
 
    ```bash
-   MCP_REQUIRE_HTTPS=False uvicorn config.asgi:application --reload --port 8000
+   MCP_REQUIRE_HTTPS=False MCP_OAUTH_ISSUER=http://localhost:8000 \
+       uvicorn config.asgi:application --reload --port 8000
    ```
 
-3. **Reverse-Proxy:** `/mcp` wird wie jede andere URL an Gunicorn weitergereicht.
-   Da der Token noch im Query-String stehen kann, darf der Proxy für `/mcp`
-   keine Query-Strings loggen.
+3. **Reverse-Proxy:** `/mcp`, `/oauth/…` und `/.well-known/…` werden wie jede
+   andere URL an Gunicorn weitergereicht (`X-Forwarded-Proto: https` setzen).
 
-4. **Als Custom Connector in Claude Desktop registrieren:**
-   - Einstellungen → Connectors → "Add custom connector"
-   - URL: `https://mp.angerlabs.de/mcp?token=<dein-token>`
+4. **Aufräumen:** abgelaufene Tokens täglich per Cron entfernen:
 
-   Für Clients, die einen `Authorization`-Header setzen können (Claude Code,
-   `mcp-remote`-Bridge, eigene Skripte), kann der Token stattdessen als
-   `Authorization: Bearer <dein-token>`-Header übergeben werden — das ist der
-   bevorzugte Weg, da der Token dann nicht im Query-String/Server-Log auftaucht.
+   ```bash
+   30 3 * * * /path/to/venv/bin/python /path/to/MoneyPlan/manage.py cleartokens
+   ```
 
-## Token-Rotation
+## Verbinden
 
-Der Token ist rein konfigurationsbasiert (kein Hardcoding). Rotieren: neuen
-Token erzeugen, `MCP_ACCESS_TOKEN` in der Umgebung aktualisieren, Prozess neu
-starten, Connector-URL im Client anpassen.
+- **claude.ai / Claude Desktop:** Einstellungen → Connectors → "Add custom
+  connector", nur die URL `https://mp.angerlabs.de/mcp` eintragen (kein Token).
+  Beim Verbinden registriert sich Claude automatisch (Dynamic Client Registration),
+  leitet zur MoneyPlan-Anmeldung weiter; dort mit dem MoneyPlan-Login anmelden
+  und den Zugriff auf der Zustimmungsseite mit „Zulassen“ bestätigen.
+- **Claude Code:**
+
+  ```bash
+  claude mcp add --transport http moneyplan https://mp.angerlabs.de/mcp
+  ```
+
+  Der OAuth-Login läuft über den Browser (Loopback-Redirect auf beliebigem Port).
+
+Access-Tokens gelten 1 Stunde, Refresh-Tokens 30 Tage und werden bei jedem
+Refresh rotiert.
+
+## Widerruf
+
+Im Django-Admin (`/admin/`) unter „Django OAuth Toolkit“: die **Application**
+des Connectors löschen (entfernt auch dessen Tokens) oder einzelne
+**Access tokens / Refresh tokens** löschen. Danach muss der Client neu verbinden.
+
+## Token-API für Anhänge
+
+`POST /api/bookings/<id>/attachment/` (multipart, Feld `file`) akzeptiert nur
+den `Authorization`-Header (kein `?token=`): entweder einen gültigen
+OAuth-Access-Token mit Scope `mcp` oder den statischen `MCP_ACCESS_TOKEN`:
+
+```bash
+curl -F "file=@rechnung.pdf" -H "Authorization: Bearer <token>" \
+    https://mp.angerlabs.de/api/bookings/<id>/attachment/
+```
 
 ## Tests
 
@@ -95,5 +126,6 @@ starten, Connector-URL im Client anpassen.
 python manage.py test mcp_server
 ```
 
-Deckt Happy-Path und Fehlerfälle je Tool sowie Auth (gültiger/ungültiger/
-fehlender Token, Header vs. Query-String, HTTPS-Pflicht) ab.
+Deckt Happy-Path und Fehlerfälle je Tool sowie Auth (fehlender/ungültiger/abgelaufener Token, falscher Scope, Query-String
+abgelehnt, HTTPS-Pflicht) sowie den OAuth-Flow (`test_oauth.py`: Metadaten,
+Registrierung, Code-Flow mit PKCE, Refresh-Rotation) ab.

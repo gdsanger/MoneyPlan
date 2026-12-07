@@ -15,6 +15,7 @@ from django.urls import reverse
 from bookings.models import Category, Booking
 from attachments.models import Attachment, attachment_upload_path
 from attachments.services import handle_upload, get_attachments_for, delete_attachment
+from mcp_server.test_utils import create_access_token
 
 
 # Create a temporary media directory for tests
@@ -395,12 +396,28 @@ class BookingAttachmentUploadApiTestCase(TestCase):
         self.assertIn('url', data)
         self.assertEqual(attachment.object_id, self.booking.pk)
 
-    def test_valid_query_token_uploads_file(self):
+    def test_query_token_rejected(self):
         response = self.client.post(f'{self.url}?token=secret-token', {
             'file': SimpleUploadedFile('rechnung.txt', b'Beleg-Inhalt', content_type='text/plain'),
         })
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(Attachment.objects.count(), 0)
+
+    def test_valid_oauth_access_token_uploads_file(self):
+        token = create_access_token()
+        response = self._upload(HTTP_AUTHORIZATION=f'Bearer {token}')
         self.assertEqual(response.status_code, 201)
         self.assertEqual(Attachment.objects.count(), 1)
+
+    def test_oauth_access_token_without_mcp_scope_rejected(self):
+        token = create_access_token(scope='read')
+        response = self._upload(HTTP_AUTHORIZATION=f'Bearer {token}')
+        self.assertEqual(response.status_code, 401)
+
+    def test_expired_oauth_access_token_rejected(self):
+        token = create_access_token(expires_in=-60)
+        response = self._upload(HTTP_AUTHORIZATION=f'Bearer {token}')
+        self.assertEqual(response.status_code, 401)
 
     def test_unknown_booking_returns_404(self):
         url = reverse('api_booking_attachment_upload', kwargs={'booking_id': 999999})

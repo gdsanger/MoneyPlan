@@ -2,7 +2,7 @@
 Token-authenticated HTTP API for attachments (used by agents, not the web UI).
 
 Unlike the `login_required` views in `views.py`, these endpoints are meant to
-be called with a static access token (curl, MCP-side tooling) instead of a
+be called with a bearer token (OAuth access token or static token) (curl, MCP-side tooling) instead of a
 session cookie, and accept real multipart file uploads instead of the Base64
 payloads MCP tools are limited to.
 """
@@ -13,7 +13,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from bookings.models import Booking
-from mcp_server.auth import extract_token_from_django_request, token_is_valid
+from mcp_server.auth import access_token_is_valid, extract_token_from_django_request, token_is_valid
 
 from .services import handle_upload
 
@@ -27,13 +27,15 @@ def upload_booking_attachment(request, booking_id):
     ihren Kontext (Base64) schicken wollen/koennen.
 
     URL: POST /api/bookings/<booking_id>/attachment/
-    Auth: 'Authorization: Bearer <token>' oder '?token=<token>', wie beim
-    MCP-Server (settings.MCP_ACCESS_TOKEN).
+    Auth: ausschliesslich 'Authorization: Bearer <token>' - entweder ein
+    OAuth-Access-Token mit Scope 'mcp' oder der statische
+    settings.MCP_ACCESS_TOKEN. Ein '?token=' im Query-String wird ignoriert.
 
     curl -F "file=@rechnung.pdf" -H "Authorization: Bearer <token>" \\
         https://mp.angerlabs.de/api/bookings/<booking_id>/attachment/
     """
-    if not token_is_valid(extract_token_from_django_request(request)):
+    token = extract_token_from_django_request(request)
+    if not (token_is_valid(token) or access_token_is_valid(token)):
         return JsonResponse({'error': 'Invalid or missing token'}, status=401)
 
     booking = get_object_or_404(Booking, pk=booking_id)
