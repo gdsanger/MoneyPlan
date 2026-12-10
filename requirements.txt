@@ -18,3 +18,4 @@ img2pdf>=0.5
 mcp>=1.28,<2
 uvicorn>=0.30
 uvicorn-worker
+django-oauth-toolkit>=3.0

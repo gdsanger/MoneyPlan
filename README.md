@@ -66,7 +66,7 @@ start the shared ASGI app instead (web app + MCP in one process):
 ```bash
 uvicorn config.asgi:application --reload --port 8000
 ```
-(set `MCP_ACCESS_TOKEN` and, without TLS, `MCP_REQUIRE_HTTPS=False`; see `mcp_server/README.md`)
+(without TLS set `MCP_REQUIRE_HTTPS=False`, `MCP_OAUTH_ISSUER=http://localhost:8000`; see `mcp_server/README.md`)
 
 ### Cron Setup for Alerts
 
@@ -81,6 +81,14 @@ Example with full paths:
 0 8 * * * /home/user/MoneyPlan/venv/bin/python /home/user/MoneyPlan/manage.py run_alerts
 ```
 
+### Cron Setup for OAuth Tokens
+
+Expired OAuth tokens of the MCP connector are removed daily:
+
+```bash
+30 3 * * * /path/to/venv/bin/python /path/to/MoneyPlan/manage.py cleartokens
+```
+
 ### Environment Variables (Production)
 
 For production deployment, set the following environment variables:
@@ -93,7 +101,9 @@ web app and the MCP endpoint (`https://mp.angerlabs.de/mcp`) from one process:
 ```bash
 gunicorn config.asgi:application -k uvicorn_worker.UvicornWorker
 ```
-Also set `MCP_ACCESS_TOKEN` to enable MCP.
+The MCP endpoint is protected by OAuth 2.1 with the MoneyPlan login (no token
+needed in the connector URL); run `python manage.py migrate` after updating.
+`MCP_ACCESS_TOKEN` is optional and only used by the attachment upload API.
 
 Example:
 ```bash

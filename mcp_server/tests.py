@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
@@ -21,7 +21,8 @@ from tags.models import Tag
 from timetracking.models import Client, TimeEntry
 
 from mcp_server import logic
-from mcp_server.auth import TokenAuthMiddleware
+from mcp_server.auth import OAuthBearerMiddleware
+from mcp_server.test_utils import create_access_token
 from mcp_server.resolvers import resolve_category, resolve_client, resolve_tag, resolve_tags
 from mcp_server.server import mcp
 
@@ -1017,30 +1018,71 @@ async def _ping(request):
 
 def _auth_test_client():
     app = Starlette(routes=[Route("/ping", _ping)])
-    return TestClient(TokenAuthMiddleware(app))
+    return TestClient(OAuthBearerMiddleware(app))
 
 
-@override_settings(MCP_ACCESS_TOKEN="secret-token", MCP_REQUIRE_HTTPS=False)
-class TokenAuthMiddlewareTestCase(SimpleTestCase):
-    def test_missing_token_rejected(self):
+def _bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+RESOURCE_METADATA = "https://mp.angerlabs.de/.well-known/oauth-protected-resource/mcp"
+
+
+# TransactionTestCase: the Starlette TestClient runs the app in another thread,
+# which must see the committed token rows.
+@override_settings(MCP_REQUIRE_HTTPS=False, MCP_ACCESS_TOKEN="static-token")
+class OAuthBearerMiddlewareTestCase(TransactionTestCase):
+    def test_missing_token_is_401_with_resource_metadata(self):
         response = _auth_test_client().get("/ping")
         self.assertEqual(response.status_code, 401)
+        self.assertEqual(
+            response.headers["www-authenticate"], f'Bearer resource_metadata="{RESOURCE_METADATA}"',
+        )
 
-    def test_invalid_token_rejected(self):
-        response = _auth_test_client().get("/ping?token=wrong")
+    def test_unknown_token_is_invalid_token(self):
+        response = _auth_test_client().get("/ping", headers=_bearer("nope"))
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(
+            response.headers["www-authenticate"],
+            f'Bearer resource_metadata="{RESOURCE_METADATA}", error="invalid_token"',
+        )
+
+    def test_expired_token_rejected(self):
+        token = create_access_token(expires_in=-60)
+        response = _auth_test_client().get("/ping", headers=_bearer(token))
+        self.assertEqual(response.status_code, 401)
+        self.assertIn('error="invalid_token"', response.headers["www-authenticate"])
+
+    def test_wrong_scope_rejected(self):
+        token = create_access_token(scope="read")
+        response = _auth_test_client().get("/ping", headers=_bearer(token))
+        self.assertEqual(response.status_code, 401)
+        self.assertIn('error="invalid_token"', response.headers["www-authenticate"])
+
+    def test_inactive_user_rejected(self):
+        token = create_access_token(is_active=False)
+        response = _auth_test_client().get("/ping", headers=_bearer(token))
         self.assertEqual(response.status_code, 401)
 
-    def test_valid_token_via_query_string(self):
-        response = _auth_test_client().get("/ping?token=secret-token")
+    def test_valid_token_accepted(self):
+        token = create_access_token()
+        response = _auth_test_client().get("/ping", headers=_bearer(token))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.text, "ok")
 
-    def test_valid_token_via_bearer_header(self):
-        response = _auth_test_client().get("/ping", headers={"Authorization": "Bearer secret-token"})
-        self.assertEqual(response.status_code, 200)
+    def test_query_string_token_not_accepted(self):
+        token = create_access_token()
+        for value in (token, "static-token"):
+            response = _auth_test_client().get(f"/ping?token={value}")
+            self.assertEqual(response.status_code, 401)
+
+    def test_static_token_not_accepted_for_mcp(self):
+        response = _auth_test_client().get("/ping", headers=_bearer("static-token"))
+        self.assertEqual(response.status_code, 401)
 
     def test_no_store_header_present_on_success(self):
-        response = _auth_test_client().get("/ping?token=secret-token")
+        token = create_access_token()
+        response = _auth_test_client().get("/ping", headers=_bearer(token))
         self.assertEqual(response.headers.get("cache-control"), "no-store")
 
     def test_no_store_header_present_on_rejection(self):
@@ -1048,26 +1090,29 @@ class TokenAuthMiddlewareTestCase(SimpleTestCase):
         self.assertEqual(response.headers.get("cache-control"), "no-store")
 
     @override_settings(MCP_ACCESS_TOKEN="")
-    def test_unconfigured_token_rejects_everything(self):
-        response = _auth_test_client().get("/ping?token=anything")
-        self.assertEqual(response.status_code, 401)
+    def test_works_without_static_token_configured(self):
+        token = create_access_token()
+        response = _auth_test_client().get("/ping", headers=_bearer(token))
+        self.assertEqual(response.status_code, 200)
 
 
-@override_settings(MCP_ACCESS_TOKEN="secret-token", MCP_REQUIRE_HTTPS=True)
-class TokenAuthMiddlewareHttpsTestCase(SimpleTestCase):
+@override_settings(MCP_REQUIRE_HTTPS=True)
+class OAuthBearerMiddlewareHttpsTestCase(TransactionTestCase):
     def test_plain_http_rejected_when_https_required(self):
-        response = _auth_test_client().get("/ping?token=secret-token")
+        token = create_access_token()
+        response = _auth_test_client().get("/ping", headers=_bearer(token))
         self.assertEqual(response.status_code, 403)
 
     def test_forwarded_https_header_accepted(self):
+        token = create_access_token()
         response = _auth_test_client().get(
-            "/ping?token=secret-token", headers={"X-Forwarded-Proto": "https"},
+            "/ping", headers={**_bearer(token), "X-Forwarded-Proto": "https"},
         )
         self.assertEqual(response.status_code, 200)
 
 
 MCP_HEADERS = {
-    "Authorization": "Bearer secret-token",
+    "Authorization": "Bearer test-access-token",
     "Accept": "application/json, text/event-stream",
     "Content-Type": "application/json",
 }
@@ -1080,9 +1125,12 @@ INIT_REQUEST = {
 }
 
 
-@override_settings(MCP_ACCESS_TOKEN="secret-token", MCP_REQUIRE_HTTPS=False)
-class SharedAsgiAppTestCase(SimpleTestCase):
+@override_settings(MCP_REQUIRE_HTTPS=False)
+class SharedAsgiAppTestCase(TransactionTestCase):
     """config.asgi.application: /mcp -> MCP app, everything else -> Django."""
+
+    def setUp(self):
+        create_access_token()
 
     def _client(self, **kwargs):
         from config.asgi import ProtocolRouter, django_asgi_app

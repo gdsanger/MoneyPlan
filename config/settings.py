@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     'ai',
     'timetracking',
     'reimbursements',
+    'oauth2_provider',
     'mcp_server',
     'tags',
 ]
@@ -195,8 +196,30 @@ CRISPY_TEMPLATE_PACK = "bootstrap5"
 # Dashboard forecast horizon (future months; current month is added separately)
 FORECAST_MONTHS = 12
 
-# MCP server (mcp_server app) — static access token for the Streamable HTTP endpoint.
-# Accepted via query string (?token=...) or "Authorization: Bearer ..." header.
+# MCP server (mcp_server app) — protected via OAuth 2.1 (MoneyPlan is its own
+# Authorization Server, implemented with django-oauth-toolkit under /oauth/).
+MCP_OAUTH_ISSUER = os.environ.get('MCP_OAUTH_ISSUER', 'https://mp.angerlabs.de').rstrip('/')
+MCP_RESOURCE_URL = os.environ.get('MCP_RESOURCE_URL', '') or f'{MCP_OAUTH_ISSUER}/mcp'
+# Redirect URIs a dynamically registered client may use (RFC 7591). Loopback
+# URIs (localhost / 127.0.0.1, any port, path /callback) are always allowed;
+# extend this list for further fixed callback URLs.
+MCP_OAUTH_ALLOWED_REDIRECT_URIS = [
+    'https://claude.ai/api/mcp/auth_callback',
+]
+
+OAUTH2_PROVIDER = {
+    'OAUTH2_VALIDATOR_CLASS': 'mcp_server.oauth_validator.MoneyPlanOAuth2Validator',
+    'PKCE_REQUIRED': True,
+    'SCOPES': {'mcp': 'Zugriff auf MoneyPlan über MCP'},
+    'DEFAULT_SCOPES': ['mcp'],
+    'ACCESS_TOKEN_EXPIRE_SECONDS': 3600,
+    'REFRESH_TOKEN_EXPIRE_SECONDS': 60 * 60 * 24 * 30,
+    'ROTATE_REFRESH_TOKEN': True,
+    'ALLOWED_REDIRECT_URI_SCHEMES': ['https', 'http'],
+}
+
+# Optional static token for the attachment upload API (curl from agent
+# environments). Not used for /mcp anymore.
 # Generate with: python -c "import secrets; print(secrets.token_urlsafe(32))"
 MCP_ACCESS_TOKEN = os.environ.get('MCP_ACCESS_TOKEN', '')
 # Reject requests that don't arrive over HTTPS (checked via X-Forwarded-Proto,

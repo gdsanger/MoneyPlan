@@ -21,11 +21,21 @@ from django.conf import settings
 from django.conf.urls.static import static
 
 from attachments.api_views import upload_booking_attachment
+from oauth2_provider import urls as oauth2_urls
+
+from mcp_server import oauth_views
 from . import pwa
 
 urlpatterns = [
     path('manifest.webmanifest', pwa.manifest, name='pwa_manifest'),
     path('sw.js', pwa.service_worker, name='pwa_service_worker'),
+    # OAuth 2.1 authorization server for the MCP endpoint (MoneyPlan login).
+    path('oauth/register/', oauth_views.register_client, name='mcp_oauth_register'),
+    # Only the protocol endpoints; the toolkit's application-management UI stays off.
+    path('oauth/', include((oauth2_urls.base_urlpatterns, 'oauth2_provider'), namespace='oauth2_provider')),
+    path('.well-known/oauth-protected-resource', oauth_views.protected_resource_metadata),
+    path('.well-known/oauth-protected-resource/mcp', oauth_views.protected_resource_metadata),
+    path('.well-known/oauth-authorization-server', oauth_views.authorization_server_metadata),
     path('admin/', admin.site.urls),
     path('accounts/', include('django.contrib.auth.urls')),
     path('', RedirectView.as_view(pattern_name='dashboard:index', permanent=False)),

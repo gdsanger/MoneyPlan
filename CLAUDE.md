@@ -83,5 +83,9 @@ Start: `gunicorn config.asgi:application -k uvicorn_worker.UvicornWorker`
 kein separater MCP-Prozess/Port). `config/wsgi.py` wird produktiv nicht mehr verwendet.
 Lokal liefert `runserver` (WSGI) `/mcp` nicht aus; zum Testen von MCP:
 `uvicorn config.asgi:application --reload --port 8000`.
-Der Reverse-Proxy soll für `/mcp` keine Query-Strings loggen (Token kann in `?token=` stehen).
+MCP-Auth: OAuth 2.1, MoneyPlan ist selbst Authorization Server (django-oauth-toolkit unter
+`/oauth/`, DCR unter `/oauth/register/`, Discovery unter `/.well-known/…`, Code in `mcp_server/`).
+Der Benutzer meldet sich beim Verbinden mit dem MoneyPlan-Login an; es gibt keinen Token in der URL.
+Basis-URLs: Settings `MCP_OAUTH_ISSUER` / `MCP_RESOURCE_URL`. Widerruf über den Django-Admin;
+täglicher Cron: `python manage.py cleartokens`. Details: `mcp_server/README.md`.
 Deploy-Skripte und Patches: `deploy/`
