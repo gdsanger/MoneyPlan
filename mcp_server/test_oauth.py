@@ -3,6 +3,7 @@ import hashlib
 import json
 from urllib.parse import parse_qs, urlsplit
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from oauth2_provider.models import get_application_model
@@ -153,10 +154,12 @@ class CodeFlowTestCase(TestCase):
             params.update(code_challenge=challenge, code_challenge_method=method)
         return params
 
-    def _full_flow(self, redirect_uri=CLAUDE_REDIRECT, registered=CLAUDE_REDIRECT):
+    def _full_flow(self, redirect_uri=CLAUDE_REDIRECT, registered=CLAUDE_REDIRECT, resource=None):
         client_id = self._register(registered)
         verifier, challenge = pkce_pair()
         params = self._authorize_params(client_id, redirect_uri, challenge)
+        if resource:
+            params['resource'] = resource
 
         self.client.logout()
         # Not logged in -> redirected to the MoneyPlan login, which returns here.
@@ -209,6 +212,35 @@ class CodeFlowTestCase(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()['error'], 'invalid_grant')
+
+    def _token_for_resource(self, resource):
+        client_id, verifier, code = self._full_flow(resource=resource)
+        response = self._token(
+            grant_type='authorization_code', code=code, redirect_uri=CLAUDE_REDIRECT,
+            client_id=client_id, code_verifier=verifier, resource=resource,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()['access_token']
+
+    def test_token_bound_to_the_mcp_resource_is_accepted(self):
+        # Clients like Jeeves send the resource indicator (RFC 8707) from the
+        # protected resource metadata; such a token is audience-restricted.
+        from oauth2_provider.models import get_access_token_model
+
+        from mcp_server.auth import access_token_is_valid
+
+        token = self._token_for_resource(settings.MCP_RESOURCE_URL)
+        self.assertEqual(
+            get_access_token_model().objects.get(token=token).resource,
+            [settings.MCP_RESOURCE_URL],
+        )
+        self.assertTrue(access_token_is_valid(token))
+
+    def test_token_bound_to_another_resource_is_refused(self):
+        from mcp_server.auth import access_token_is_valid
+
+        token = self._token_for_resource('https://other.example.com/mcp')
+        self.assertFalse(access_token_is_valid(token))
 
     def test_loopback_redirect_with_arbitrary_port(self):
         for host in ('127.0.0.1', 'localhost'):
