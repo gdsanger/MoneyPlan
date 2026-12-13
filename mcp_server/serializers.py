@@ -83,3 +83,18 @@ def serialize_series(series):
         'notes': series.notes,
         'booking_count': series.bookings.count(),
     }
+
+
+def serialize_expense_claim(claim):
+    from attachments.services import get_attachments_for
+
+    return {
+        'id': claim.id,
+        'date': claim.date.isoformat(),
+        'amount': str(claim.amount),
+        'description': claim.description,
+        'notes': claim.notes,
+        'status': claim.status,
+        'status_display': claim.get_status_display(),
+        'attachment_count': get_attachments_for(claim).count(),
+    }

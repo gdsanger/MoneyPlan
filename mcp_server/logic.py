@@ -9,12 +9,16 @@ message written for an AI agent to read and act on.
 """
 import base64
 import binascii
+import hashlib
 from datetime import date as date_type, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+import magic
+from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import transaction
 from django.db.models import Count
 
 from alerts.models import AlertConfig
@@ -23,6 +27,7 @@ from attachments.services import delete_attachment as delete_attachment_service
 from attachments.services import get_attachments_for, handle_upload
 from bookings.models import Booking, Category, Liability, RecurringSeries
 from bookings.wizard import create_series_bookings
+from reimbursements.models import ExpenseClaim
 from tags.models import Tag
 from timetracking.models import Client, TimeEntry
 
@@ -30,6 +35,7 @@ from .resolvers import resolve_category, resolve_client, resolve_tag, resolve_ta
 from .serializers import (
     serialize_attachment,
     serialize_booking,
+    serialize_expense_claim,
     serialize_series,
     serialize_tag,
     serialize_time_entry,
@@ -537,3 +543,131 @@ def extend_recurring_series(series_id, end_date):
     result['generated_bookings'] = len(created_bookings)
     result['capped_to_max_end_date'] = capped
     return result
+
+
+# ---------------------------------------------------------------------------
+# Expense claims (Auslagen)
+# ---------------------------------------------------------------------------
+
+# Receipts reach the expense claim tools from an application (Jeeves), code to
+# code, not through an agent's context - so the general upload limit applies
+# instead of MCP_MAX_ATTACHMENT_SIZE_MB. Same file types as the receipt upload
+# in the UI: the submission PDF can only embed PDFs and images.
+EXPENSE_RECEIPT_MIME_TYPES = ('application/pdf', 'image/jpeg', 'image/png', 'image/webp')
+
+
+def _decode_receipt(filename, content_base64):
+    """Validate and decode a receipt; returns (filename, bytes)."""
+    filename = (filename or '').strip()
+    if not filename:
+        raise ValueError("Dateiname darf nicht leer sein.")
+    if not content_base64:
+        raise ValueError("content_base64 darf nicht leer sein.")
+    try:
+        data = base64.b64decode(content_base64, validate=True)
+    except (binascii.Error, TypeError, ValueError):
+        raise ValueError("content_base64 ist kein gültiges Base64.")
+    if not data:
+        raise ValueError("Die Datei ist leer.")
+    max_size_mb = settings.MAX_UPLOAD_SIZE_MB
+    if len(data) > max_size_mb * 1024 * 1024:
+        raise ValueError(f"Beleg zu groß. Maximale Größe: {max_size_mb} MB.")
+    mime = magic.from_buffer(data[:2048], mime=True)
+    if mime not in EXPENSE_RECEIPT_MIME_TYPES:
+        raise ValueError(
+            f'Dateityp "{mime}" ist für Belege nicht erlaubt. Erlaubt: PDF, JPG, PNG, WEBP.'
+        )
+    return filename, data
+
+
+def _find_duplicate_claim(claim_date, amount, data):
+    """An existing claim with the same date, amount and identical receipt file."""
+    digest = hashlib.sha256(data).hexdigest()
+    candidates = ExpenseClaim.objects.filter(date=claim_date, amount=amount)
+    for claim in candidates:
+        for attachment in get_attachments_for(claim):
+            try:
+                with attachment.file.open('rb') as handle:
+                    if hashlib.sha256(handle.read()).hexdigest() == digest:
+                        return claim
+            except OSError:
+                continue
+    return None
+
+
+def _attach_receipt(claim, filename, data):
+    try:
+        return handle_upload(SimpleUploadedFile(filename, data), claim)
+    except ValidationError as exc:
+        raise ValueError('; '.join(exc.messages))
+
+
+def create_expense_claim(date, amount, description, filename, content_base64, notes=''):
+    """Create an open expense claim (status 'pending') with its receipt attached.
+
+    Claim and receipt are saved in one transaction: a claim without receipt
+    would block the submission PDF, a receipt without claim would be an orphan.
+    """
+    claim_date = _parse_date(date)
+    description = (description or '').strip()
+    if not description:
+        raise ValueError("Beschreibung darf nicht leer sein.")
+    max_length = ExpenseClaim._meta.get_field('description').max_length
+    if len(description) > max_length:
+        raise ValueError(f"Beschreibung ist zu lang (max. {max_length} Zeichen).")
+    amount_dec = _parse_amount(amount)
+    if amount_dec <= 0:
+        raise ValueError("Betrag muss größer als 0 sein (Bruttobetrag des Belegs).")
+    filename, data = _decode_receipt(filename, content_base64)
+
+    duplicate = _find_duplicate_claim(claim_date, amount_dec, data)
+    if duplicate is not None:
+        raise ValueError(
+            f"Dieser Beleg ist bereits als Auslage {duplicate.pk} erfasst "
+            f"({duplicate.date:%d.%m.%Y}, {duplicate.amount} €)."
+        )
+
+    with transaction.atomic():
+        claim = ExpenseClaim.objects.create(
+            date=claim_date,
+            amount=amount_dec,
+            description=description,
+            notes=notes or '',
+            status=ExpenseClaim.STATUS_PENDING,
+        )
+        _attach_receipt(claim, filename, data)
+    return serialize_expense_claim(claim)
+
+
+def add_expense_claim_attachment(claim_id, filename, content_base64):
+    """Attach a further receipt file to an open (not yet submitted) claim."""
+    try:
+        claim = ExpenseClaim.objects.get(pk=claim_id)
+    except ExpenseClaim.DoesNotExist:
+        raise ValueError(f"Auslage mit ID {claim_id} nicht gefunden.")
+    if claim.status != ExpenseClaim.STATUS_PENDING:
+        raise ValueError(
+            f"Auslage {claim_id} ist bereits {claim.get_status_display().lower()}; "
+            "Belege lassen sich nur an offene Auslagen anhängen."
+        )
+    filename, data = _decode_receipt(filename, content_base64)
+    attachment = _attach_receipt(claim, filename, data)
+    return serialize_attachment(attachment)
+
+
+def list_expense_claims(status=None, date_from=None, date_to=None, limit=None):
+    qs = ExpenseClaim.objects.all().order_by('-date', '-created_at')
+    if status is not None:
+        valid = dict(ExpenseClaim.STATUS_CHOICES)
+        if status not in valid:
+            raise ValueError(f"Ungültiger Status '{status}'. Erlaubt: {', '.join(valid)}.")
+        qs = qs.filter(status=status)
+    if date_from is not None:
+        qs = qs.filter(date__gte=_parse_date(date_from, 'date_from'))
+    if date_to is not None:
+        qs = qs.filter(date__lte=_parse_date(date_to, 'date_to'))
+    if limit is not None:
+        if int(limit) < 1:
+            raise ValueError("limit muss mindestens 1 sein.")
+        qs = qs[: int(limit)]
+    return [serialize_expense_claim(claim) for claim in qs]

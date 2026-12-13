@@ -17,6 +17,7 @@ from attachments.models import Attachment
 from attachments.services import handle_upload
 from bookings.models import Booking, Category, RecurringSeries
 from bookings.wizard import create_series_bookings
+from reimbursements.models import ExpenseClaim
 from tags.models import Tag
 from timetracking.models import Client, TimeEntry
 
@@ -997,6 +998,138 @@ class BookingAttachmentTestCase(McpTestDataMixin, TestCase):
         self.assertEqual(item['attachment_count'], 0)
 
 
+@override_settings(MEDIA_ROOT=TEMP_MEDIA_ROOT)
+class ExpenseClaimTestCase(TestCase):
+    PDF_BYTES = BookingAttachmentTestCase.PDF_BYTES
+    # 1x1 PNG
+    PNG_BYTES = base64.b64decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    )
+
+    def tearDown(self):
+        for attachment in Attachment.objects.all():
+            if attachment.file and os.path.isfile(attachment.file.path):
+                os.remove(attachment.file.path)
+        Attachment.objects.all().delete()
+
+    @staticmethod
+    def _b64(data):
+        return base64.b64encode(data).decode('ascii')
+
+    def _create(self, **overrides):
+        kwargs = dict(
+            date='2026-12-12', amount=82.14, description='Tankstelle Landshut',
+            filename='tankbeleg.png', content_base64=self._b64(self.PNG_BYTES),
+            notes='48,3 l Super E10',
+        )
+        kwargs.update(overrides)
+        return logic.create_expense_claim(**kwargs)
+
+    def test_creates_pending_claim_with_receipt(self):
+        result = self._create()
+        claim = ExpenseClaim.objects.get(pk=result['id'])
+        self.assertEqual(claim.status, ExpenseClaim.STATUS_PENDING)
+        self.assertEqual(claim.amount, Decimal('82.14'))
+        self.assertEqual(claim.date, date(2026, 12, 12))
+        self.assertEqual(claim.notes, '48,3 l Super E10')
+        self.assertEqual(result['attachment_count'], 1)
+        attachment = Attachment.objects.get()
+        self.assertEqual(attachment.content_object, claim)
+        self.assertEqual(attachment.mime_type, 'image/png')
+
+    def test_pdf_receipt_accepted(self):
+        result = self._create(filename='beleg.pdf', content_base64=self._b64(self.PDF_BYTES))
+        self.assertEqual(result['attachment_count'], 1)
+
+    def test_receipt_larger_than_booking_attachment_cap_accepted(self):
+        big = self.PDF_BYTES + b'x' * (3 * 1024 * 1024)
+        result = self._create(filename='scan.pdf', content_base64=self._b64(big))
+        self.assertEqual(result['attachment_count'], 1)
+
+    def test_receipt_over_upload_limit_rejected(self):
+        with override_settings(MAX_UPLOAD_SIZE_MB=1):
+            big = self.PDF_BYTES + b'x' * (2 * 1024 * 1024)
+            with self.assertRaises(ValueError):
+                self._create(filename='scan.pdf', content_base64=self._b64(big))
+        self.assertFalse(ExpenseClaim.objects.exists())
+
+    def test_disallowed_type_rejected_and_nothing_saved(self):
+        with self.assertRaises(ValueError):
+            self._create(filename='notiz.txt', content_base64=self._b64(b'nur text'))
+        self.assertFalse(ExpenseClaim.objects.exists())
+        self.assertFalse(Attachment.objects.exists())
+
+    def test_invalid_base64_rejected(self):
+        with self.assertRaises(ValueError):
+            self._create(content_base64='kein base64!!')
+        self.assertFalse(ExpenseClaim.objects.exists())
+
+    def test_non_positive_amount_rejected(self):
+        for amount in (0, -5):
+            with self.assertRaises(ValueError):
+                self._create(amount=amount)
+        self.assertFalse(ExpenseClaim.objects.exists())
+
+    def test_empty_description_and_bad_date_rejected(self):
+        with self.assertRaises(ValueError):
+            self._create(description='  ')
+        with self.assertRaises(ValueError):
+            self._create(date='12.12.2026')
+        self.assertFalse(ExpenseClaim.objects.exists())
+
+    def test_same_receipt_twice_rejected(self):
+        first = self._create()
+        with self.assertRaises(ValueError) as ctx:
+            self._create()
+        self.assertIn(str(first['id']), str(ctx.exception))
+        self.assertEqual(ExpenseClaim.objects.count(), 1)
+
+    def test_same_date_and_amount_with_other_receipt_allowed(self):
+        self._create()
+        self._create(filename='beleg.pdf', content_base64=self._b64(self.PDF_BYTES))
+        self.assertEqual(ExpenseClaim.objects.count(), 2)
+
+    def test_add_attachment_to_pending_claim(self):
+        claim = self._create()
+        result = logic.add_expense_claim_attachment(
+            claim['id'], 'rueckseite.pdf', self._b64(self.PDF_BYTES)
+        )
+        self.assertEqual(result['filename'], 'rueckseite.pdf')
+        self.assertEqual(logic.list_expense_claims()[0]['attachment_count'], 2)
+
+    def test_add_attachment_to_submitted_claim_rejected(self):
+        claim = self._create()
+        ExpenseClaim.objects.filter(pk=claim['id']).update(status=ExpenseClaim.STATUS_SUBMITTED)
+        with self.assertRaises(ValueError):
+            logic.add_expense_claim_attachment(claim['id'], 'x.pdf', self._b64(self.PDF_BYTES))
+
+    def test_add_attachment_unknown_claim_rejected(self):
+        with self.assertRaises(ValueError):
+            logic.add_expense_claim_attachment(999999, 'x.pdf', self._b64(self.PDF_BYTES))
+
+    def test_list_expense_claims_filters(self):
+        self._create()
+        self._create(date='2026-11-02', amount=40, filename='b.pdf',
+                     content_base64=self._b64(self.PDF_BYTES))
+        ExpenseClaim.objects.filter(date=date(2026, 11, 2)).update(
+            status=ExpenseClaim.STATUS_REIMBURSED
+        )
+        self.assertEqual(len(logic.list_expense_claims()), 2)
+        pending = logic.list_expense_claims(status='pending')
+        self.assertEqual([c['date'] for c in pending], ['2026-12-12'])
+        self.assertEqual(len(logic.list_expense_claims(date_from='2026-12-01')), 1)
+        self.assertEqual(len(logic.list_expense_claims(limit=1)), 1)
+        with self.assertRaises(ValueError):
+            logic.list_expense_claims(status='bezahlt')
+
+    def test_tool_annotations(self):
+        tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
+        self.assertFalse(tools['create_expense_claim'].annotations.readOnlyHint)
+        self.assertFalse(tools['create_expense_claim'].annotations.destructiveHint)
+        self.assertFalse(tools['add_expense_claim_attachment'].annotations.readOnlyHint)
+        self.assertTrue(tools['list_expense_claims'].annotations.readOnlyHint)
+
+
 class ServerToolRegistrationTestCase(SimpleTestCase):
     def test_all_tools_registered(self):
         tools = asyncio.run(mcp.list_tools())
@@ -1008,6 +1141,7 @@ class ServerToolRegistrationTestCase(SimpleTestCase):
             'list_recurring_series', 'create_recurring_series', 'extend_recurring_series',
             'add_booking_attachment', 'list_booking_attachments', 'delete_booking_attachment',
             'list_series_attachments',
+            'create_expense_claim', 'add_expense_claim_attachment', 'list_expense_claims',
         }
         self.assertEqual(names, expected)
 
