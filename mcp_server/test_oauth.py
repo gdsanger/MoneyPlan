@@ -94,6 +94,36 @@ class RegistrationTestCase(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()['error'], 'invalid_client_metadata')
 
+    def test_jeeves_redirect_uri_allowed_by_default(self):
+        response = self._register({
+            'client_name': 'Jeeves',
+            'redirect_uris': ['https://jeeves.angerlabs.de/verbindungen/oauth/callback/'],
+            'grant_types': ['authorization_code', 'refresh_token'],
+            'response_types': ['code'],
+            'token_endpoint_auth_method': 'none',
+            'scope': 'mcp',
+        })
+        self.assertEqual(response.status_code, 201)
+
+    def test_extra_redirect_uris_from_environment(self):
+        import importlib
+        import os
+        from unittest import mock
+
+        from config import settings as settings_module
+
+        env = {'MCP_OAUTH_EXTRA_REDIRECT_URIS': ' https://a.example.com/cb , ,https://b.example.com/cb'}
+        try:
+            with mock.patch.dict(os.environ, env):
+                reloaded = importlib.reload(settings_module)
+            self.assertEqual(
+                reloaded.MCP_OAUTH_ALLOWED_REDIRECT_URIS[-2:],
+                ['https://a.example.com/cb', 'https://b.example.com/cb'],
+            )
+            self.assertIn(CLAUDE_REDIRECT, reloaded.MCP_OAUTH_ALLOWED_REDIRECT_URIS)
+        finally:
+            importlib.reload(settings_module)
+
     @override_settings(MCP_OAUTH_ALLOWED_REDIRECT_URIS=[CLAUDE_REDIRECT, 'https://other.example.com/cb'])
     def test_whitelist_extensible_via_setting(self):
         response = self._register({'redirect_uris': ['https://other.example.com/cb']})
