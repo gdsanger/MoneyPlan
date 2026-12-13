@@ -31,6 +31,13 @@ KI-Agenten (Claude, OpenAI, ...) direkt damit arbeiten können.
 | `list_booking_attachments` | Anhänge einer Buchung auflisten |
 | `delete_booking_attachment` | Anhang löschen |
 | `list_series_attachments` | Anhänge einer Serie auflisten |
+| `create_expense_claim` | Offene Auslage mit Beleg (PDF/JPG/PNG/WEBP, Base64, bis `MAX_UPLOAD_SIZE_MB`) in einem Schritt anlegen; derselbe Beleg mit gleichem Datum und Betrag wird abgelehnt |
+| `add_expense_claim_attachment` | Weiteren Beleg an eine offene Auslage hängen |
+| `list_expense_claims` | Auslagen lesen, filterbar nach Status und Datum |
+
+Auslagen: Einreichen (PDF, Mail an den Empfänger) und „erstattet“ bleiben
+bewusst im UI. Die Auslagen-Werkzeuge tragen MCP-Annotationen
+(`readOnlyHint`), damit Clients wie Jeeves sie richtig einstufen können.
 
 Kategorien und Kunden werden einheitlich per eindeutigem **Namen**
 referenziert (nicht per ID) — beide Felder sind in der Datenbank `unique`.

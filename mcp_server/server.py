@@ -11,6 +11,7 @@ plumbing.
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from mcp.server.transport_security import TransportSecuritySettings
 
 from . import logic
@@ -49,7 +50,10 @@ mcp = FastMCP(
         "Kunde/Kostenstelle) werden ausschliesslich im UI angelegt/gepflegt - "
         "list_tags liefert die bestehenden Namen, create_booking/create_time_entry "
         "und set_booking_tags/set_time_entry_tags ordnen sie zu, list_planned_bookings/"
-        "list_due_bookings/list_time_entries filtern danach."
+        "list_due_bookings/list_time_entries filtern danach. "
+        "Auslagen (Auslagenerstattung): create_expense_claim legt eine offene Auslage "
+        "mit Beleg an, add_expense_claim_attachment haengt weitere Belege an, "
+        "list_expense_claims liest sie. Einreichen und Versand per Mail bleiben im UI."
     ),
     transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
@@ -370,4 +374,62 @@ async def extend_recurring_series(series_id: int, end_date: str) -> dict:
     koennen nicht verlaengert werden."""
     return await sync_to_async(logic.extend_recurring_series, thread_sensitive=True)(
         series_id, end_date
+    )
+
+
+_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+_READ = ToolAnnotations(readOnlyHint=True)
+
+
+@mcp.tool(annotations=_WRITE)
+async def create_expense_claim(
+    date: str,
+    amount: float,
+    description: str,
+    filename: str,
+    content_base64: str,
+    notes: str = "",
+) -> dict:
+    """Legt eine offene Auslage (Status 'pending') an und haengt den Beleg in
+    einem Schritt an - wie "Beleg hochladen" im Bereich Auslagen. Eingereicht
+    und per Mail versendet wird weiterhin nur im UI.
+
+    date: Belegdatum im Format YYYY-MM-DD.
+    amount: Bruttobetrag des Belegs in Euro, groesser als 0.
+    description: kurze Beschreibung, z.B. Name der Tankstelle.
+    filename: Dateiname des Belegs inkl. Endung.
+    content_base64: Beleg Base64-kodiert; PDF, JPG, PNG oder WEBP, bis zur
+    allgemeinen Upload-Grenze (MAX_UPLOAD_SIZE_MB). Der Typ wird am Inhalt
+    geprueft, nicht am Namen.
+    notes: optionale Zusatzinfos (Liter, Kraftstoffart, km).
+
+    Gibt es schon eine Auslage mit demselben Datum, Betrag und identischer
+    Belegdatei, wird abgelehnt statt doppelt angelegt.
+    """
+    return await sync_to_async(logic.create_expense_claim, thread_sensitive=True)(
+        date, amount, description, filename, content_base64, notes
+    )
+
+
+@mcp.tool(annotations=_WRITE)
+async def add_expense_claim_attachment(claim_id: int, filename: str, content_base64: str) -> dict:
+    """Haengt einen weiteren Beleg (Base64; PDF, JPG, PNG, WEBP) an eine offene,
+    noch nicht eingereichte Auslage an."""
+    return await sync_to_async(logic.add_expense_claim_attachment, thread_sensitive=True)(
+        claim_id, filename, content_base64
+    )
+
+
+@mcp.tool(annotations=_READ)
+async def list_expense_claims(
+    status: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    limit: int | None = None,
+) -> list[dict]:
+    """Listet Auslagen, neueste zuerst, optional gefiltert nach Status
+    ('pending' offen, 'submitted' eingereicht, 'reimbursed' erstattet) und
+    Datumsbereich (YYYY-MM-DD). Jeder Eintrag enthaelt 'attachment_count'."""
+    return await sync_to_async(logic.list_expense_claims, thread_sensitive=True)(
+        status, date_from, date_to, limit
     )
