@@ -54,9 +54,14 @@ gepflegt; die MCP-Tools ordnen nur bestehende Tags zu.
    - `MCP_ACCESS_TOKEN` — für `/mcp` **nicht** nötig; nur für die Token-API
      (siehe unten) als statischer Token für curl-Uploads.
 
-   Weitere erlaubte Redirect-URIs für die Client-Registrierung:
-   `MCP_OAUTH_ALLOWED_REDIRECT_URIS` (Default: `https://claude.ai/api/mcp/auth_callback`;
-   Loopback `http://localhost|127.0.0.1[:port]/callback` ist immer erlaubt).
+   Erlaubte Redirect-URIs für die Client-Registrierung: Setting
+   `MCP_OAUTH_ALLOWED_REDIRECT_URIS` (Default: Claude
+   `https://claude.ai/api/mcp/auth_callback` und Jeeves
+   `https://jeeves.angerlabs.de/verbindungen/oauth/callback/`; Loopback
+   `http://localhost|127.0.0.1[:port]/callback` ist immer erlaubt). Weitere ohne
+   Codeänderung über die Umgebungsvariable `MCP_OAUTH_EXTRA_REDIRECT_URIS`
+   (kommagetrennt). Eine nicht erlaubte URI lehnt `/oauth/register/` mit HTTP 400
+   `invalid_redirect_uri` ab.
 
    Der DNS-Rebinding-Schutz akzeptiert nur Hosts aus `settings.ALLOWED_HOSTS`
    (mit und ohne Port).

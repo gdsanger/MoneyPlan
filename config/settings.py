@@ -201,10 +201,17 @@ FORECAST_MONTHS = 12
 MCP_OAUTH_ISSUER = os.environ.get('MCP_OAUTH_ISSUER', 'https://mp.angerlabs.de').rstrip('/')
 MCP_RESOURCE_URL = os.environ.get('MCP_RESOURCE_URL', '') or f'{MCP_OAUTH_ISSUER}/mcp'
 # Redirect URIs a dynamically registered client may use (RFC 7591). Loopback
-# URIs (localhost / 127.0.0.1, any port, path /callback) are always allowed;
-# extend this list for further fixed callback URLs.
+# URIs (localhost / 127.0.0.1, any port, path /callback) are always allowed.
+# Further fixed callback URLs can be added without a code change via the
+# environment variable MCP_OAUTH_EXTRA_REDIRECT_URIS (comma-separated).
 MCP_OAUTH_ALLOWED_REDIRECT_URIS = [
     'https://claude.ai/api/mcp/auth_callback',
+    # Jeeves (personal assistant) connecting MoneyPlan as an MCP connection.
+    'https://jeeves.angerlabs.de/verbindungen/oauth/callback/',
+] + [
+    uri.strip()
+    for uri in os.environ.get('MCP_OAUTH_EXTRA_REDIRECT_URIS', '').split(',')
+    if uri.strip()
 ]
 
 OAUTH2_PROVIDER = {
