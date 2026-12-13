@@ -43,7 +43,10 @@ def access_token_is_valid(token):
     that belongs to an active user. Synchronous (touches the database)."""
     if not token:
         return False
-    request = SimpleNamespace(user=None, uri='')
+    # The request URI is the MCP resource itself: django-oauth-toolkit (>= 3.4)
+    # checks a token bound to a resource indicator (RFC 8707, sent e.g. by
+    # Jeeves) against it and refuses such a token for an empty URI.
+    request = SimpleNamespace(user=None, uri=settings.MCP_RESOURCE_URL)
     if not OAuth2Validator().validate_bearer_token(token, [MCP_SCOPE], request):
         return False
     user = getattr(request, 'user', None)
