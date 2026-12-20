@@ -321,8 +321,8 @@ def client_delete(request, client_id):
 # ---------------------------------------------------------------------------
 import csv
 from datetime import date as _date
-from .forms import MinijobShiftForm, MinijobSettingsForm
-from .models import MinijobShift
+from .forms import MinijobShiftForm, MinijobSettingsForm, MinijobBalanceAdjustmentForm
+from .models import MinijobShift, MinijobBalanceAdjustment
 from .services import get_minijob_month
 
 
@@ -426,4 +426,43 @@ def minijob_export_csv(request):
                          str(s.hours).replace('.', ','), s.notes])
     writer.writerow([])
     writer.writerow(['Summe', '', '', '', str(data['total_hours']).replace('.', ',')])
+    balance = data.get('balance')
+    if balance:
+        def num(v):
+            return str(v).replace('.', ',')
+        writer.writerow([])
+        writer.writerow(['Arbeitszeitkonto'])
+        writer.writerow(['Vortrag Vormonat', num(balance['carry_in'])])
+        writer.writerow(['Ist', num(balance['worked'])])
+        writer.writerow(['Soll', num(balance['target'])])
+        writer.writerow(['Korrekturen', num(balance['adjustments'])])
+        writer.writerow(['Saldo neu', num(balance['balance_out'])])
+        if balance['adjustment_list']:
+            writer.writerow([])
+            writer.writerow(['Korrekturbuchungen', 'Stunden', 'Notiz'])
+            for a in balance['adjustment_list']:
+                writer.writerow(['', num(a.hours), a.note])
     return response
+
+
+@login_required
+def minijob_adjustment_create(request):
+    if request.method == 'POST':
+        form = MinijobBalanceAdjustmentForm(request.POST)
+        if form.is_valid():
+            obj = form.save()
+            messages.success(request, 'Korrekturbuchung gespeichert.')
+            return redirect(f"{reverse('timetracking:minijob')}?month={obj.month:%Y-%m}")
+    else:
+        year, month = _parse_month(request)
+        form = MinijobBalanceAdjustmentForm(initial={'month': _date(year, month, 1)})
+    return render(request, 'timetracking/minijob_adjustment_form.html', {'form': form})
+
+
+@login_required
+def minijob_adjustment_delete(request, adj_id):
+    adj = get_object_or_404(MinijobBalanceAdjustment, pk=adj_id)
+    month = f"{adj.month:%Y-%m}"
+    if request.method == 'POST':
+        adj.delete()
+    return redirect(f"{reverse('timetracking:minijob')}?month={month}")

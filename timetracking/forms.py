@@ -2,9 +2,10 @@
 from django import forms
 from django.db.models import Q
 from datetime import date
+from decimal import Decimal
 from crispy_forms.helper import FormHelper
 from crispy_forms.layout import Layout, Row, Column, HTML
-from .models import TimeEntry, Client, MinijobShift, MinijobSettings
+from .models import TimeEntry, Client, MinijobShift, MinijobSettings, MinijobBalanceAdjustment
 from tags.models import Tag
 
 
@@ -138,10 +139,41 @@ class MinijobShiftForm(forms.ModelForm):
 class MinijobSettingsForm(forms.ModelForm):
     class Meta:
         model = MinijobSettings
-        fields = ['full_name', 'employer', 'hourly_rate', 'monthly_limit']
+        fields = ['full_name', 'employer', 'hourly_rate', 'monthly_limit', 'account_start', 'opening_balance']
         widgets = {
+            'account_start': forms.DateInput(attrs={'type': 'month', 'class': 'form-control'}, format='%Y-%m'),
+            'opening_balance': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01'}),
             'full_name': forms.TextInput(attrs={'class': 'form-control'}),
             'employer': forms.TextInput(attrs={'class': 'form-control'}),
             'hourly_rate': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0'}),
             'monthly_limit': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0'}),
         }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['account_start'].input_formats = ['%Y-%m', '%Y-%m-%d']
+        self.fields['opening_balance'].required = False
+
+    def clean_opening_balance(self):
+        return self.cleaned_data.get('opening_balance') or Decimal('0.00')
+
+
+class MinijobBalanceAdjustmentForm(forms.ModelForm):
+    class Meta:
+        model = MinijobBalanceAdjustment
+        fields = ['month', 'hours', 'note']
+        widgets = {
+            'month': forms.DateInput(attrs={'type': 'month', 'class': 'form-control'}, format='%Y-%m'),
+            'hours': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01'}),
+            'note': forms.TextInput(attrs={'class': 'form-control'}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['month'].input_formats = ['%Y-%m', '%Y-%m-%d']
+
+    def clean_hours(self):
+        hours = self.cleaned_data.get('hours')
+        if hours == 0:
+            raise forms.ValidationError('Bitte eine Stundenzahl ungleich 0 angeben.')
+        return hours

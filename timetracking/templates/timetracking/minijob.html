@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load minijob_tags %}
 {% block title %}Minijob-Zeiten - MoneyPlan{% endblock %}
 {% block extra_head %}
 <style>
@@ -53,11 +54,19 @@
         <h3 class="mb-1">{{ remaining_hours }} h</h3>
         <small class="text-muted">Kontingent: {{ limit_hours }} h bei {{ settings.hourly_rate }} €/h</small>
     </div></div></div>
+    {% if balance %}
+    <div class="col-md-4 no-print"><div class="card {% if balance.balance_out < 0 %}border-warning{% else %}border-success{% endif %}"><div class="card-body">
+        <h6 class="text-muted">Arbeitszeitkonto · Saldo neu</h6>
+        <h3 class="mb-1 {% if balance.balance_out < 0 %}text-warning{% else %}text-success{% endif %}">{{ balance.balance_out|signed_hours }}</h3>
+        <small class="text-muted">Vortrag {{ balance.carry_in|signed_hours }} · Ist {{ balance.worked }} h · Soll {{ balance.target }} h{% if balance.adjustments %} · Korrekturen {{ balance.adjustments|signed_hours }}{% endif %}</small>
+    </div></div></div>
+    {% else %}
     <div class="col-md-4 no-print"><div class="card {% if over_hours > 0 %}border-warning{% endif %}"><div class="card-body">
         <h6 class="text-muted">Über Pauschale (Rechnung Gewerbe)</h6>
         <h3 class="mb-1 {% if over_hours > 0 %}text-warning{% endif %}">{{ over_hours }} h</h3>
         <small class="text-muted">{{ over_amount }} € zu fakturieren</small>
     </div></div></div>
+    {% endif %}
 </div>
 
 <div class="card"><div class="table-responsive">
@@ -86,4 +95,44 @@
     {% if shifts %}<tfoot><tr><th colspan="4">Summe</th><th colspan="3">{{ total_display }} ({{ total_hours }} h)</th></tr></tfoot>{% endif %}
 </table>
 </div></div>
+
+{% if balance %}
+<div class="card mt-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <h5 class="mb-0">Arbeitszeitkonto {{ month_date|date:"F Y" }}</h5>
+        <a href="{% url 'timetracking:minijob_adjustment_create' %}?month={{ month_value }}" class="btn btn-sm btn-outline-primary no-print"><i class="bi bi-plus-circle"></i> Korrektur buchen</a>
+    </div>
+    <div class="table-responsive">
+    <table class="table mb-0 align-middle">
+        <tbody>
+            <tr><td>Vortrag Vormonat</td><td class="text-end">{{ balance.carry_in|signed_hours }} <small class="text-muted">({{ balance.carry_in }} h)</small></td></tr>
+            <tr><td>Ist (geleistet)</td><td class="text-end">{{ balance.worked }} h</td></tr>
+            <tr><td>Soll (Pauschale)</td><td class="text-end">{{ balance.target }} h</td></tr>
+            <tr><td>Korrekturen</td><td class="text-end">{{ balance.adjustments|signed_hours }} <small class="text-muted">({{ balance.adjustments }} h)</small></td></tr>
+            <tr><th>Saldo neu</th><th class="text-end {% if balance.balance_out < 0 %}text-warning{% else %}text-success{% endif %}">{{ balance.balance_out|signed_hours }} <small class="text-muted">({{ balance.balance_out }} h)</small></th></tr>
+        </tbody>
+    </table>
+    </div>
+    {% if balance.adjustment_list %}
+    <div class="card-body pt-3 pb-0"><h6 class="text-muted">Korrekturbuchungen</h6></div>
+    <div class="table-responsive">
+    <table class="table table-hover mb-0 align-middle">
+        <tbody>
+        {% for a in balance.adjustment_list %}
+        <tr>
+            <td class="text-nowrap">{{ a.hours|signed_hours }}</td>
+            <td>{{ a.note }}</td>
+            <td class="text-end no-print">
+                <form method="post" action="{% url 'timetracking:minijob_adjustment_delete' a.id %}" class="d-inline" onsubmit="return confirm('Korrekturbuchung löschen?')">
+                    {% csrf_token %}<button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
+                </form>
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% endif %}
+</div>
+{% endif %}
 {% endblock %}

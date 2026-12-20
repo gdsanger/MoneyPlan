@@ -164,4 +164,70 @@ def get_minijob_month(year: int, month: int) -> dict:
         'over_amount': (over_hours * rate).quantize(Decimal('0.01')),
         'covered_amount': (covered_hours * rate).quantize(Decimal('0.01')),
         'percent': percent,
+        'balance': get_minijob_balance(year, month),
     }
+
+
+def _add_month(d: date) -> date:
+    return date(d.year + 1, 1, 1) if d.month == 12 else date(d.year, d.month + 1, 1)
+
+
+def get_minijob_balance(year: int, month: int) -> dict | None:
+    """Arbeitszeitkonto Minijob: Saldovortrag bis einschließlich des angefragten Monats.
+
+    Wird live berechnet (nicht gespeichert), damit Korrekturen an früheren Einsätzen
+    automatisch alle Folgemonate richtigstellen. None, wenn kein Konto aktiv ist oder
+    der Monat vor dem Startmonat liegt.
+    """
+    from .models import MinijobShift, MinijobSettings, MinijobBalanceAdjustment
+
+    settings = MinijobSettings.get()
+    start = settings.account_start
+    target_month = date(year, month, 1)
+    if not start or target_month < start.replace(day=1):
+        return None
+    start = start.replace(day=1)
+    end = _add_month(target_month)
+
+    minutes_by_month = {}
+    for s in MinijobShift.objects.filter(date__gte=start, date__lt=end):
+        key = s.date.replace(day=1)
+        minutes_by_month[key] = minutes_by_month.get(key, 0) + s.minutes
+
+    adjustments = list(MinijobBalanceAdjustment.objects.filter(month__gte=start, month__lt=end))
+    adj_by_month = {}
+    for a in adjustments:
+        adj_by_month[a.month] = adj_by_month.get(a.month, Decimal('0.00')) + a.hours
+
+    q = Decimal('0.01')
+    target = settings.limit_hours
+    balance = Decimal(settings.opening_balance).quantize(q)
+    current = start
+    while True:
+        carry_in = balance
+        worked = (Decimal(minutes_by_month.get(current, 0)) / 60).quantize(q)
+        adj = adj_by_month.get(current, Decimal('0.00')).quantize(q)
+        balance = (carry_in + worked - target + adj).quantize(q)
+        if current == target_month:
+            break
+        current = _add_month(current)
+
+    return {
+        'carry_in': carry_in,
+        'worked': worked,
+        'target': target,
+        'adjustments': adj,
+        'adjustment_list': [a for a in adjustments if a.month == target_month],
+        'balance_out': balance,
+    }
+
+
+def format_signed_hours(value) -> str:
+    """Decimal-Stunden mit Vorzeichen: 3.25 → '+3h 15min', -1.5 → '−1h 30min', 0 → '0h 00min'."""
+    value = Decimal(value or 0)
+    total = int((abs(value) * 60).quantize(Decimal('1')))
+    h, m = divmod(total, 60)
+    if total == 0:
+        return '0h 00min'
+    sign = '+' if value > 0 else '−'
+    return f"{sign}{h}h {m:02d}min"

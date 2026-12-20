@@ -28,7 +28,8 @@ class TimeEntryAdmin(admin.ModelAdmin):
 
 
 
-from .models import MinijobShift, MinijobSettings  # noqa: E402
+from .models import MinijobShift, MinijobSettings, MinijobBalanceAdjustment  # noqa: E402
 
 admin.site.register(MinijobShift)
 admin.site.register(MinijobSettings)
+admin.site.register(MinijobBalanceAdjustment)
