@@ -88,6 +88,14 @@ class MinijobSettings(models.Model):
         max_digits=8, decimal_places=2, default=Decimal('300.00'), verbose_name="Monatliche Pauschale (€)",
         help_text="Darüber hinaus geleistete Stunden werden per Rechnung über das Gewerbe abgerechnet."
     )
+    account_start = models.DateField(
+        null=True, blank=True, verbose_name="Arbeitszeitkonto ab (Monat)",
+        help_text="Leer = kein Arbeitszeitkonto. Plus-/Minusstunden werden ab diesem Monat vorgetragen."
+    )
+    opening_balance = models.DecimalField(
+        max_digits=7, decimal_places=2, default=Decimal('0.00'), verbose_name="Anfangssaldo (h)",
+        help_text="Saldo zu Beginn des Startmonats (Plus- oder Minusstunden)"
+    )
 
     class Meta:
         verbose_name = 'Minijob-Einstellungen'
@@ -95,6 +103,11 @@ class MinijobSettings(models.Model):
 
     def __str__(self):
         return f"Minijob {self.employer}".strip()
+
+    def save(self, *args, **kwargs):
+        if self.account_start:
+            self.account_start = self.account_start.replace(day=1)
+        super().save(*args, **kwargs)
 
     @classmethod
     def get(cls):
@@ -143,3 +156,27 @@ class MinijobShift(models.Model):
     def duration_display(self):
         h, m = divmod(self.minutes, 60)
         return f"{h}h {m:02d}min" if h else f"{m}min"
+
+
+class MinijobBalanceAdjustment(models.Model):
+    """Korrekturbuchung im Minijob-Arbeitszeitkonto (z. B. fakturierte oder ausgezahlte Stunden)."""
+    month = models.DateField(verbose_name="Monat")
+    hours = models.DecimalField(
+        max_digits=6, decimal_places=2, verbose_name="Stunden (±)",
+        help_text="Negativ = Abbau (z. B. fakturiert/ausgezahlt), positiv = Gutschrift"
+    )
+    note = models.CharField(max_length=255, verbose_name="Grund / Notiz")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Erstellt am")
+
+    class Meta:
+        ordering = ['month', 'created_at']
+        verbose_name = 'Minijob-Korrekturbuchung'
+        verbose_name_plural = 'Minijob-Korrekturbuchungen'
+
+    def __str__(self):
+        return f"{self.month:%m/%Y} {self.hours:+} h {self.note}"
+
+    def save(self, *args, **kwargs):
+        if self.month:
+            self.month = self.month.replace(day=1)
+        super().save(*args, **kwargs)

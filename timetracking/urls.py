@@ -20,6 +20,9 @@ urlpatterns = [
     path('minijob/<int:shift_id>/loeschen/', views.minijob_shift_delete, name='minijob_delete'),
     path('minijob/einstellungen/', views.minijob_settings, name='minijob_settings'),
     path('minijob/export.csv', views.minijob_export_csv, name='minijob_export'),
+    path('minijob/korrektur/neu/', views.minijob_adjustment_create, name='minijob_adjustment_create'),
+    path('minijob/korrektur/<int:adj_id>/loeschen/', views.minijob_adjustment_delete,
+         name='minijob_adjustment_delete'),
 
     # Client URLs
     path('kunden/', views.client_list, name='client_list'),
