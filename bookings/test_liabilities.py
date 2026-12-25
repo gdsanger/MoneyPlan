@@ -267,6 +267,26 @@ class LiabilityViewTestCase(TestCase):
         response = self.client.get(reverse('bookings:liability_create'))
         self.assertEqual(response.status_code, 200)
 
+    def test_liability_form_is_not_nested(self):
+        """A nested <form> would leave the submit button outside any form"""
+        liability = Liability.objects.create(
+            name="Kredit", initial_amount=Decimal('100.00'),
+            start_date=date(2026, 1, 1), category=self.category
+        )
+        urls = [
+            reverse('bookings:liability_create'),
+            reverse('bookings:liability_edit', args=[liability.id]),
+        ]
+        for url in urls:
+            for headers in ({}, {'HTTP_HX_REQUEST': 'true'}):
+                with self.subTest(url=url, headers=headers):
+                    html = self.client.get(url, **headers).content.decode()
+                    end = html.index('</form>', html.index('name="initial_amount"'))
+                    start = html.rindex('<form', 0, html.index('name="name"'))
+                    form_html = html[start:end]
+                    self.assertIn('Speichern', form_html)
+                    self.assertEqual(form_html.count('<form'), 1)
+
     def test_liability_create_post(self):
         """Test liability create view POST"""
         data = {

@@ -1,6 +1,7 @@
 from django import forms
 from crispy_forms.helper import FormHelper
-from crispy_forms.layout import Layout, Row, Column, Fieldset, HTML, Div
+from crispy_forms.bootstrap import FormActions
+from crispy_forms.layout import Layout, Row, Column, Fieldset, HTML, Div, Submit
 from .models import AlertConfig
 
 
@@ -106,8 +107,19 @@ class AlertConfigForm(forms.ModelForm):
                     css_class='form-check'
                 ),
             ),
+            FormActions(
+                Submit('save', 'Speichern', css_class='btn btn-primary'),
+                css_class='mt-3'
+            ),
         )
 
         # Set required fields
         self.fields['days_before_due'].required = True
         self.fields['liquidity_threshold'].required = True
+
+        if self.instance.smtp_password:
+            self.fields['smtp_password'].help_text = 'Leer lassen, um das gespeicherte Passwort beizubehalten'
+
+    def clean_smtp_password(self):
+        """The stored password is never rendered, so an empty value means unchanged"""
+        return self.cleaned_data['smtp_password'] or self.instance.smtp_password

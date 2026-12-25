@@ -217,6 +217,34 @@ class AlertViewsTestCase(TestCase):
         self.assertEqual(config.smtp_host, 'smtp.example.com')
         self.assertFalse(config.alert_liquidity_enabled)
 
+    def test_alert_settings_has_submit_button(self):
+        """The save button must be inside the settings form"""
+        self.client.login(username='testuser', password='testpass123')
+        html = self.client.get(reverse('alerts:settings')).content.decode()
+
+        field = html.index('name="days_before_due"')
+        form_html = html[html.rindex('<form', 0, field):html.index('</form>', field)]
+        self.assertIn('type="submit"', form_html)
+        self.assertIn('Speichern', form_html)
+
+    def test_alert_settings_password_kept_when_empty(self):
+        """An empty password keeps the stored one, a new value replaces it"""
+        self.client.login(username='testuser', password='testpass123')
+        config = AlertConfig.get()
+        config.smtp_password = 'geheim'
+        config.save()
+        data = {'days_before_due': 5, 'liquidity_threshold': 1000, 'smtp_port': 587}
+
+        for submitted, expected in (('', 'geheim'), ('neu', 'neu')):
+            with self.subTest(submitted=submitted):
+                response = self.client.post(
+                    reverse('alerts:settings'), {**data, 'smtp_password': submitted}
+                )
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(AlertConfig.get().smtp_password, expected)
+
+        self.assertNotContains(self.client.get(reverse('alerts:settings')), 'value="neu"')
+
     def test_alert_settings_post_invalid(self):
         """Test alert settings POST with invalid data"""
         self.client.login(username='testuser', password='testpass123')

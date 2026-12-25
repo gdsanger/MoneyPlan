@@ -520,6 +520,7 @@ class LiabilityForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.helper = FormHelper()
         self.helper.form_method = 'post'
+        self.helper.form_tag = False  # Form tag is in the template
         self.helper.layout = Layout(
             'name',
             'description',
